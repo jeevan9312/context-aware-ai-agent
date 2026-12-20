@@ -1,5 +1,4 @@
 import json
-import sys
 from datetime import date, datetime
 from pathlib import Path
 from typing import TypedDict
@@ -18,6 +17,12 @@ from retrieval.answer import SYSTEM, format_context
 load_dotenv()
 
 LOG_PATH = Path(__file__).resolve().parent.parent / "actions_log.jsonl"
+HISTORY_TURNS = 3
+ANSWER_CHARS_IN_HISTORY = 700
+
+REWRITE_PROMPT = """Rewrite the user's latest question as a standalone question,
+using the conversation so far to resolve references like "it", "that task" or
+"the blocked one". Keep task IDs, names and dates. Output only the question."""
 
 PROPOSE_PROMPT = """You propose follow-up actions for a project manager.
 Today's date is {today}.
@@ -38,6 +43,8 @@ class Proposal(BaseModel):
 
 class State(TypedDict):
     question: str
+    standalone: str
+    history: list[str]
     context: str
     sources: list[str]
     answer: str
@@ -50,13 +57,31 @@ def get_llm() -> ChatGoogleGenerativeAI:
     return ChatGoogleGenerativeAI(model="gemini-3.8-flash")
 
 
+def rewrite(state: State) -> dict:
+    history = state.get("history", [])
+    if not history:
+        return {"standalone": state["question"]}
+    reply = get_llm().invoke(
+        [
+            ("system", REWRITE_PROMPT),
+            (
+                "human",
+                "Conversation so far:\n"
+                + "\n\n".join(history)
+                + f"\n\nLatest question: {state['question']}",
+            ),
+        ]
+    )
+    return {"standalone": reply.text.strip()}
+
+
 def retrieve(state: State) -> dict:
     store = Chroma(
         collection_name=COLLECTION,
         embedding_function=get_embeddings(),
         persist_directory=str(PERSIST_DIR),
     )
-    docs = store.similarity_search(state["question"], k=6)
+    docs = store.similarity_search(state["standalone"], k=6)
     sources = [
         f"{d.metadata['source']} | {d.metadata.get('section', '-')} | {d.metadata['chunk_date']}"
         for d in docs
@@ -68,10 +93,13 @@ def answer_node(state: State) -> dict:
     reply = get_llm().invoke(
         [
             ("system", SYSTEM.format(today=date.today().isoformat())),
-            ("human", f"Context:\n{state['context']}\n\nQuestion: {state['question']}"),
+            ("human", f"Context:\n{state['context']}\n\nQuestion: {state['standalone']}"),
         ]
     )
-    return {"answer": reply.text}
+    text = reply.text
+    turn = f"Q: {state['question']}\nA: {text[:ANSWER_CHARS_IN_HISTORY]}"
+    history = (state.get("history", []) + [turn])[-HISTORY_TURNS:]
+    return {"answer": text, "history": history}
 
 
 def propose(state: State) -> dict:
@@ -81,7 +109,7 @@ def propose(state: State) -> dict:
             ("system", PROPOSE_PROMPT.format(today=date.today().isoformat())),
             (
                 "human",
-                f"Context:\n{state['context']}\n\nQuestion: {state['question']}"
+                f"Context:\n{state['context']}\n\nQuestion: {state['standalone']}"
                 f"\n\nAnswer given:\n{state['answer']}",
             ),
         ]
@@ -108,6 +136,7 @@ def record(state: State) -> dict:
     entry = {
         "recorded_at": datetime.now().isoformat(timespec="seconds"),
         "question": state["question"],
+        "standalone_question": state["standalone"],
         "proposal": state["proposal"],
         "sources": state["sources"],
     }
@@ -117,12 +146,14 @@ def record(state: State) -> dict:
 
 
 builder = StateGraph(State)
+builder.add_node("rewrite", rewrite)
 builder.add_node("retrieve", retrieve)
 builder.add_node("answer", answer_node)
 builder.add_node("propose", propose)
 builder.add_node("approval", approval)
 builder.add_node("record", record)
-builder.add_edge(START, "retrieve")
+builder.add_edge(START, "rewrite")
+builder.add_edge("rewrite", "retrieve")
 builder.add_edge("retrieve", "answer")
 builder.add_edge("answer", "propose")
 builder.add_conditional_edges("propose", route, {"approval": "approval", END: END})
@@ -132,15 +163,22 @@ builder.add_edge("record", END)
 graph = builder.compile(checkpointer=InMemorySaver())
 
 if __name__ == "__main__":
-    question = " ".join(sys.argv[1:]) or "Which tasks are delayed, and what should we prioritise?"
-    config = {"configurable": {"thread_id": "run-1"}}
-    first = graph.invoke({"question": question}, config)
-    print("ANSWER:\n" + first["answer"])
-    if "__interrupt__" in first:
-        p = first["__interrupt__"][0].value["proposal"]
-        print("\nPROPOSED ACTION:", p["task_id"], "-", p["action"])
-        print("REASON:", p["reason"])
-        decision = input("Approve? (yes/no): ").strip().lower()
-        print(graph.invoke(Command(resume=decision), config)["result"])
-    else:
-        print("\nNo action proposed.")
+    config = {"configurable": {"thread_id": "session-1"}}
+    print("Ask about the project. Type 'quit' to exit.")
+    while True:
+        question = input("\nYou: ").strip()
+        if question.lower() in {"quit", "exit"}:
+            break
+        if not question:
+            continue
+        out = graph.invoke({"question": question}, config)
+        print("\n(searching for: " + out["standalone"] + ")")
+        print("\nASSISTANT:\n" + out["answer"])
+        if "__interrupt__" in out:
+            p = out["__interrupt__"][0].value["proposal"]
+            print("\nPROPOSED ACTION:", p["task_id"], "-", p["action"])
+            print("REASON:", p["reason"])
+            decision = input("Approve? (yes/no): ").strip().lower()
+            print(graph.invoke(Command(resume=decision), config)["result"])
+        else:
+            print("\nNo action proposed.")
