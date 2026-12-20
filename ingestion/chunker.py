@@ -1,3 +1,5 @@
+import re
+
 from langchain_core.documents import Document
 from langchain_text_splitters import MarkdownHeaderTextSplitter
 
@@ -5,6 +7,7 @@ from ingestion.loader import load_documents
 
 HEADERS = [("#", "title"), ("##", "section")]
 MIN_CHARS = 50  # drops chunks that are only a lone heading
+MEETING_RE = re.compile(r"Meeting (\d{4}-\d{2}-\d{2})")
 
 
 def chunk_documents(docs: list[Document]) -> list[Document]:
@@ -17,6 +20,10 @@ def chunk_documents(docs: list[Document]) -> list[Document]:
             if len(piece.page_content.strip()) < MIN_CHARS:
                 continue
             piece.metadata = {**doc.metadata, **piece.metadata}
+            found = MEETING_RE.search(piece.metadata.get("section", ""))
+            piece.metadata["chunk_date"] = (
+                found.group(1) if found else doc.metadata["doc_date"]
+            )
             chunks.append(piece)
     return chunks
 
@@ -25,4 +32,5 @@ if __name__ == "__main__":
     chunks = chunk_documents(load_documents())
     print(len(chunks), "chunks")
     for c in chunks:
-        print(c.metadata.get("source"), "|", c.metadata.get("section", "-"), "|", len(c.page_content))
+        m = c.metadata
+        print(m["source"], "|", m.get("section", "-"), "|", m["chunk_date"], "|", len(c.page_content))
