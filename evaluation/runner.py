@@ -70,7 +70,7 @@ if __name__ == "__main__":
             except Exception as exc:
                 if "RESOURCE_EXHAUSTED" in str(exc):
                     print("Quota reached. Stopping; remaining cases were not run.")
-                    print("Details:", str(exc)[:500])
+                    print("Details:", str(exc)[:1500])
                     break
                 print(f"\n[ERROR] {case['id']}: {type(exc).__name__}: {str(exc)[:200]}")
                 continue
