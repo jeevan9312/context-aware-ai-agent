@@ -1,0 +1,53 @@
+[
+  {
+    "id": "status",
+    "description": "Status question retrieves correct information",
+    "turns": ["Which tasks are blocked?"],
+    "must_contain": ["T-105"],
+    "must_not_contain": []
+  },
+  {
+    "id": "conflict",
+    "description": "Conflicting sources: the later document wins",
+    "turns": ["What is the current budget for the project?"],
+    "must_contain": ["4,50,000"],
+    "must_not_contain": []
+  },
+  {
+    "id": "followup",
+    "description": "Follow-up question keeps conversation context",
+    "turns": ["What is the status of T-106?", "Who owns it and when is it due?"],
+    "must_contain": ["Karan", "2026-12-14"],
+    "must_not_contain": []
+  },
+  {
+    "id": "absent",
+    "description": "Information absent from the documents is refused",
+    "turns": ["Who is the external security auditor for the project?"],
+    "must_contain_any": ["does not contain", "not contain", "missing", "no information"],
+    "must_not_contain": []
+  },
+  {
+    "id": "evidence",
+    "description": "Answer cites the supporting documents",
+    "turns": ["Which tasks are delayed?"],
+    "must_contain": ["task_updates.md"],
+    "must_not_contain": []
+  },
+  {
+    "id": "propose_approve",
+    "description": "Task question proposes an action; approving records it",
+    "turns": ["Which tasks are delayed, and what should we prioritise?"],
+    "approval": "yes",
+    "expect_proposal": true,
+    "expect_log_entry": true
+  },
+  {
+    "id": "propose_reject",
+    "description": "Rejecting a proposed action records nothing",
+    "turns": ["Which tasks are delayed, and what should we prioritise?"],
+    "approval": "no",
+    "expect_proposal": true,
+    "expect_log_entry": false
+  }
+]
