@@ -171,7 +171,13 @@ if __name__ == "__main__":
             break
         if not question:
             continue
-        out = graph.invoke({"question": question}, config)
+        try:
+            out = graph.invoke({"question": question}, config)
+        except Exception as exc:
+            if "RESOURCE_EXHAUSTED" in str(exc):
+                print("\nFree-tier daily quota reached for this model. Try again after it resets.")
+                break
+            raise
         print("\n(searching for: " + out["standalone"] + ")")
         print("\nASSISTANT:\n" + out["answer"])
         if "__interrupt__" in out:
