@@ -1,4 +1,5 @@
 import json
+import os
 from datetime import date, datetime
 from pathlib import Path
 from typing import TypedDict
@@ -8,7 +9,7 @@ from langchain_chroma import Chroma
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
-from langgraph.types import Command, interrupt
+from langgraph.types import Command, RetryPolicy, interrupt
 from pydantic import BaseModel
 
 from ingestion.build_index import COLLECTION, PERSIST_DIR, get_embeddings
@@ -59,7 +60,7 @@ class State(TypedDict):
 
 
 def get_llm() -> ChatGoogleGenerativeAI:
-    return ChatGoogleGenerativeAI(model="gemini-3.8-flash")
+    return ChatGoogleGenerativeAI(model=os.getenv("GEMINI_MODEL", "gemini-3.8-flash"))
 
 
 def rewrite(state: State) -> dict:
@@ -144,10 +145,17 @@ def record(state: State) -> dict:
     return {"result": "RECORDED to actions_log.jsonl"}
 
 
+def is_transient(exc: Exception) -> bool:
+    text = str(exc)
+    return "UNAVAILABLE" in text or "disconnected" in text.lower()
+
+
+LLM_RETRY = RetryPolicy(max_attempts=3, initial_interval=5.0, retry_on=is_transient)
+
 builder = StateGraph(State)
-builder.add_node("rewrite", rewrite)
+builder.add_node("rewrite", rewrite, retry_policy=LLM_RETRY)
 builder.add_node("retrieve", retrieve)
-builder.add_node("answer", answer_node)
+builder.add_node("answer", answer_node, retry_policy=LLM_RETRY)
 builder.add_node("approval", approval)
 builder.add_node("record", record)
 builder.add_edge(START, "rewrite")

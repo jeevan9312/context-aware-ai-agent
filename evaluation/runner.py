@@ -69,9 +69,11 @@ if __name__ == "__main__":
                 result = run_case(case, log_path)
             except Exception as exc:
                 if "RESOURCE_EXHAUSTED" in str(exc):
-                    print("Quota reached (per-minute or daily). Stopping; remaining cases were not run.")
+                    print("Quota reached. Stopping; remaining cases were not run.")
+                    print("Details:", str(exc)[:500])
                     break
-                raise
+                print(f"\n[ERROR] {case['id']}: {type(exc).__name__}: {str(exc)[:200]}")
+                continue
             status = "PASS" if not result["problems"] else "FAIL"
             print(f"\n[{status}] {result['id']}", "; ".join(result["problems"]))
             print("   answer starts:", result["answer"][:300].replace("\n", " "))
