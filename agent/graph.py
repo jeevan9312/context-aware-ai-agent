@@ -24,17 +24,22 @@ REWRITE_PROMPT = """Rewrite the user's latest question as a standalone question,
 using the conversation so far to resolve references like "it", "that task" or
 "the blocked one". Keep task IDs, names and dates. Output only the question."""
 
-PROPOSE_PROMPT = """You propose follow-up actions for a project manager.
-Today's date is {today}.
-Propose at most ONE concrete next action about ONE specific task, such as
-escalating it, reassigning it or scheduling a follow-up. The task_id must be an
-ID (like T-104) that appears in the context. If the context does not support
-any action, set has_action to false and leave the other fields empty.
-In the reason, state the date of the record the claim is based on (for example
-"as of the 2026-12-08 tracker"), because records may be out of date."""
+PROPOSAL_RULES = """
+
+Besides the answer, fill in the proposal fields:
+- Set has_action to true only when the question is about status, delays, risks,
+  priorities or next steps, AND the context supports ONE concrete follow-up
+  action about ONE specific task (for example escalating it or scheduling a
+  follow-up). Otherwise set has_action to false and leave task_id, action and
+  reason empty.
+- task_id must be an ID (like T-104) that appears in the context.
+- In the reason, state the date of the record the claim is based on (for
+  example "as of the 2026-12-08 tracker"), because records may be out of date.
+"""
 
 
-class Proposal(BaseModel):
+class AgentOutput(BaseModel):
+    answer: str
     has_action: bool
     task_id: str
     action: str
@@ -90,33 +95,27 @@ def retrieve(state: State) -> dict:
 
 
 def answer_node(state: State) -> dict:
-    reply = get_llm().invoke(
+    llm = get_llm().with_structured_output(AgentOutput)
+    system = (SYSTEM + PROPOSAL_RULES).format(today=date.today().isoformat())
+    result = llm.invoke(
         [
-            ("system", SYSTEM.format(today=date.today().isoformat())),
+            ("system", system),
             ("human", f"Context:\n{state['context']}\n\nQuestion: {state['standalone']}"),
         ]
     )
-    text = reply.text
-    turn = f"Q: {state['question']}\nA: {text[:ANSWER_CHARS_IN_HISTORY]}"
+    if result is None:
+        return {"answer": "The model returned no usable answer. Please try again.", "proposal": {}}
+    proposal = {}
+    if result.has_action and result.task_id and result.task_id in state["context"]:
+        proposal = {
+            "has_action": True,
+            "task_id": result.task_id,
+            "action": result.action,
+            "reason": result.reason,
+        }
+    turn = f"Q: {state['question']}\nA: {result.answer[:ANSWER_CHARS_IN_HISTORY]}"
     history = (state.get("history", []) + [turn])[-HISTORY_TURNS:]
-    return {"answer": text, "history": history}
-
-
-def propose(state: State) -> dict:
-    structured = get_llm().with_structured_output(Proposal)
-    p = structured.invoke(
-        [
-            ("system", PROPOSE_PROMPT.format(today=date.today().isoformat())),
-            (
-                "human",
-                f"Context:\n{state['context']}\n\nQuestion: {state['standalone']}"
-                f"\n\nAnswer given:\n{state['answer']}",
-            ),
-        ]
-    )
-    if p is None or not p.has_action or not p.task_id or p.task_id not in state["context"]:
-        return {"proposal": {}}
-    return {"proposal": p.model_dump()}
+    return {"answer": result.answer, "proposal": proposal, "history": history}
 
 
 def route(state: State) -> str:
@@ -149,14 +148,12 @@ builder = StateGraph(State)
 builder.add_node("rewrite", rewrite)
 builder.add_node("retrieve", retrieve)
 builder.add_node("answer", answer_node)
-builder.add_node("propose", propose)
 builder.add_node("approval", approval)
 builder.add_node("record", record)
 builder.add_edge(START, "rewrite")
 builder.add_edge("rewrite", "retrieve")
 builder.add_edge("retrieve", "answer")
-builder.add_edge("answer", "propose")
-builder.add_conditional_edges("propose", route, {"approval": "approval", END: END})
+builder.add_conditional_edges("answer", route, {"approval": "approval", END: END})
 builder.add_edge("approval", "record")
 builder.add_edge("record", END)
 
