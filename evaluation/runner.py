@@ -1,6 +1,7 @@
 import json
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from langgraph.types import Command
@@ -8,6 +9,7 @@ from langgraph.types import Command
 import agent.graph as g
 
 CASES_PATH = Path(__file__).resolve().parent / "cases.json"
+PAUSE_SECONDS = 30  # keeps us under the free tier's 5 requests per minute
 
 
 def count_lines(path: Path) -> int:
@@ -59,12 +61,15 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         log_path = Path(tmp) / "eval_log.jsonl"
         g.LOG_PATH = log_path
-        for case in cases:
+        for n, case in enumerate(cases):
+            if n > 0:
+                print(f"\n(waiting {PAUSE_SECONDS}s to respect the per-minute limit)")
+                time.sleep(PAUSE_SECONDS)
             try:
                 result = run_case(case, log_path)
             except Exception as exc:
                 if "RESOURCE_EXHAUSTED" in str(exc):
-                    print("Quota reached. Stopping; remaining cases were not run.")
+                    print("Quota reached (per-minute or daily). Stopping; remaining cases were not run.")
                     break
                 raise
             status = "PASS" if not result["problems"] else "FAIL"
