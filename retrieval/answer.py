@@ -26,10 +26,10 @@ Rules:
 
 def format_context(docs) -> str:
     parts = []
-    for i, d in enumerate(docs, 1):
+    for d in docs:
         m = d.metadata
         parts.append(
-            f"[{i}] file={m['source']} | section={m.get('section', '-')} | date={m['chunk_date']}\n{d.page_content}"
+            f"SOURCE [{m['source']}, {m.get('section', '-')}, {m['chunk_date']}]\n{d.page_content}"
         )
     return "\n\n".join(parts)
 
